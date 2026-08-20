@@ -19,6 +19,8 @@
   header h1 { margin:0; font-size:19px; }
   header .ver { color:var(--muted); font-size:13px; }
   header .mockbadge { font-size:11px; font-weight:700; letter-spacing:.5px; color:#000; background:var(--accent); padding:2px 7px; border-radius:5px; cursor:default; }
+  header .mockurl { font-family:ui-monospace,monospace; font-size:11px; color:var(--muted); border:1px solid var(--border); border-radius:5px; padding:2px 7px; margin-left:6px; cursor:pointer; }
+  header .mockurl:hover { color:var(--accent); border-color:var(--accent); }
   header .spacer { flex:1; }
   select, input, textarea { background:var(--input-bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 10px; font-family:inherit; font-size:13px; }
   input.mono, textarea { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
@@ -257,7 +259,7 @@
 </head>
 <body>
 <header>
-  <h1 id="title">API</h1><span class="ver" id="ver"></span><span class="mockbadge" id="mockBadge" title="Responses come from Specter's built-in mock — shaped from the schema, not a live backend." hidden>MOCK</span>
+  <h1 id="title">API</h1><span class="ver" id="ver"></span><span class="mockbadge" id="mockBadge" title="Responses come from Specter's built-in mock — shaped from the schema, not a live backend." hidden>MOCK</span><span class="mockurl" id="mockUrl" title="Click to copy — the mock answers documented paths on this origin." hidden></span>
   <div class="apitabs">
     <button id="tabRest" class="on">REST</button>
     <button id="tabGrpc">gRPC</button>
@@ -342,14 +344,34 @@ initTheme();
 let SPEC = null;
 let store = loadStore();
 
+// The four environments every API ends up having anyway. Only "local" can be
+// filled in truthfully from here — the rest carry an obvious placeholder host
+// so an unedited one fails loudly instead of quietly hitting the wrong tier.
+function defaultEnvs() {
+  const host = location.hostname.replace(/^(dev|staging|stage|api)\./, "") || "example.com";
+  const guess = sub => location.protocol + "//" + sub + "." + host;
+  return [
+    { id:"local",   name:"local",   vars:{ baseUrl: location.origin, token:"" } },
+    { id:"dev",     name:"dev",     vars:{ baseUrl: guess("dev"),     token:"" } },
+    { id:"staging", name:"staging", vars:{ baseUrl: guess("staging"), token:"" } },
+    { id:"prod",    name:"prod",    vars:{ baseUrl: guess("api"),     token:"" } },
+  ];
+}
+
 function loadStore() {
   try {
     const s = JSON.parse(localStorage.getItem(LS_KEY));
-    if (s && s.environments) return s;
+    if (s && s.environments) {
+      // Stores written before the four tiers existed hold only "local". Add
+      // the missing ones; never touch an environment already configured.
+      const have = new Set(s.environments.map(e => e.id));
+      for (const env of defaultEnvs()) if (!have.has(env.id)) s.environments.push(env);
+      return s;
+    }
   } catch (e) {}
   return {
     activeEnvId: "local",
-    environments: [{ id:"local", name:"local", vars:{ baseUrl: location.origin, token:"" } }],
+    environments: defaultEnvs(),
     opState: {},
     collections: [{ id:"default", name:"Saved", requests:[] }],
     history: [],
@@ -567,7 +589,19 @@ async function load() {
   try { GRAPHQL = await (await fetch("graphql.json")).json(); } catch (e) { GRAPHQL = null; }
   document.getElementById("title").textContent = SPEC.info.title || "API";
   document.getElementById("ver").textContent = SPEC.info.version || "";
-  if (window.__MOCK__) document.getElementById("mockBadge").hidden = false;
+  if (window.__MOCK__) {
+    document.getElementById("mockBadge").hidden = false;
+    // The badge says the responses are shaped; it never said where they come
+    // from. The origin is the mock's base URL — worth showing, and worth
+    // copying, because it is what a client outside the console has to call.
+    const mu = document.getElementById("mockUrl");
+    mu.hidden = false; mu.textContent = location.origin;
+    mu.onclick = () => {
+      navigator.clipboard && navigator.clipboard.writeText(location.origin);
+      const prev = mu.textContent; mu.textContent = "copied ✓";
+      setTimeout(() => { mu.textContent = prev; }, 1200);
+    };
+  }
   renderEnvSelector();
   renderSide();
   wireToolbar();
@@ -645,15 +679,30 @@ function applyRoute(route, { rerender = true } = {}) {
     search.value = route.q;
   }
   if (rerender) renderActive();
-  if (route.q) applyFilter(route.q);
+  applyFilter(route.q || "");
   if (route.anchor) revealAnchor(route.anchor);
   return changed;
 }
 
+// applyFilter hides the operations that do not match and retitles every
+// category with how many of its operations survived. A category that still
+// advertises 19 while showing one is lying about the result of the search.
 function applyFilter(q) {
-  const needle = q.toLowerCase();
+  const needle = q.trim().toLowerCase();
   document.querySelectorAll(".op").forEach(op => {
     op.classList.toggle("hidden", !op.dataset.key.includes(needle));
+  });
+  document.querySelectorAll(".cat").forEach(cat => {
+    const ops = [...cat.querySelectorAll(".op")];
+    const shown = ops.filter(op => !op.classList.contains("hidden")).length;
+    const badge = cat.querySelector(".cat-head .count");
+    if (badge) {
+      if (badge.dataset.total === undefined) badge.dataset.total = String(ops.length);
+      badge.textContent = needle ? shown + " / " + badge.dataset.total : badge.dataset.total;
+    }
+    cat.classList.toggle("hidden", !!needle && shown === 0);
+    // A match inside a collapsed category is a match nobody can see.
+    if (needle && shown) cat.classList.remove("collapsed");
   });
 }
 
@@ -888,12 +937,7 @@ function wireToolbar() {
   document.getElementById("envManage").onclick = openEnvModal;
   wireEnvModal();
   document.getElementById("search").addEventListener("input", e => {
-    const q = e.target.value.toLowerCase();
-    document.querySelectorAll(".op").forEach(op => op.classList.toggle("hidden", !op.dataset.key.includes(q)));
-    document.querySelectorAll(".cat").forEach(cat => {
-      const anyVisible = [...cat.querySelectorAll(".op")].some(op => !op.classList.contains("hidden"));
-      cat.classList.toggle("hidden", !anyVisible);
-    });
+    applyFilter(e.target.value);
     // Filtering replaces the route rather than stacking one entry per
     // keystroke, so Back leaves the console instead of replaying the typing.
     setRoute(mode, "", e.target.value.trim(), true);
