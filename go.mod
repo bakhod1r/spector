@@ -25,7 +25,7 @@ require (
 )
 
 require (
-	github.com/andybalholm/brotli v1.1.0 // indirect
+	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/bakhod1r/devicex v0.2.1 // indirect
 	github.com/bakhod1r/emailx v0.4.0 // indirect
 	github.com/bakhod1r/phonex v0.1.0 // indirect
